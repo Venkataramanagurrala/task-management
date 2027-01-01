@@ -254,4 +254,111 @@ describe('Taskflow REST API full CRUD', () => {
     const html = await res.text();
     assert.ok(html.includes('Taskflow'));
   });
+
+  it('auto-spawns next occurrence when completing a recurring task without duplicates', async () => {
+    const { data: task } = await ctx.req('POST', '/api/tasks', {
+      title: 'Monthly rent',
+      dueDate: '2027-01-31',
+      recurrence: 'monthly',
+      subtasks: [{ title: 'Check bank balance', completed: true }],
+    });
+    assert.equal(task.recurrence, 'monthly');
+    assert.equal(task.recurrenceSpawned, false);
+
+    // Complete via PATCH -> should clamp Jan 31 + 1 month to Feb 28
+    const done = await ctx.req('PATCH', `/api/tasks/${task.id}`, { status: 'done' });
+    assert.equal(done.status, 200);
+    assert.equal(done.data.recurrenceSpawned, true);
+    assert.ok(done.data.nextTask);
+    assert.equal(done.data.nextTask.title, 'Monthly rent');
+    assert.equal(done.data.nextTask.status, 'todo');
+    assert.equal(done.data.nextTask.dueDate, '2027-02-28');
+    assert.equal(done.data.nextTask.subtasks[0].completed, false);
+
+    // Reopen and re-complete -> must not duplicate-spawn
+    await ctx.req('PATCH', `/api/tasks/${task.id}`, { status: 'todo' });
+    const doneAgain = await ctx.req('PATCH', `/api/tasks/${task.id}`, { status: 'done' });
+    assert.equal(doneAgain.data.nextTask, undefined);
+
+    const list = await ctx.req('GET', '/api/tasks');
+    assert.equal(list.data.count, 2);
+
+    // Invalid recurrence rejected
+    const bad = await ctx.req('POST', '/api/tasks', { title: 'Bad', recurrence: 'yearly' });
+    assert.equal(bad.status, 400);
+  });
+
+  it('spawns recurring occurrences via bulk complete and reorder', async () => {
+    const t1 = (await ctx.req('POST', '/api/tasks', {
+      title: 'Daily standup',
+      dueDate: '2027-01-10',
+      recurrence: 'daily',
+    })).data;
+    const t2 = (await ctx.req('POST', '/api/tasks', {
+      title: 'Weekly review',
+      dueDate: '2027-01-10',
+      recurrence: 'weekly',
+    })).data;
+
+    const bulk = await ctx.req('POST', '/api/tasks/bulk', { action: 'complete', ids: [t1.id] });
+    assert.equal(bulk.status, 200);
+    assert.equal(bulk.data.spawnedTasks.length, 1);
+    assert.equal(bulk.data.spawnedTasks[0].dueDate, '2027-01-11');
+
+    const reorder = await ctx.req('POST', '/api/tasks/reorder', {
+      updates: [{ id: t2.id, status: 'done', order: 0 }],
+    });
+    assert.equal(reorder.status, 200);
+    assert.equal(reorder.data.spawnedTasks.length, 1);
+    assert.equal(reorder.data.spawnedTasks[0].dueDate, '2027-01-17');
+  });
+
+  it('supports comments CRUD, activity log, and focus time tracking', async () => {
+    const { data: task } = await ctx.req('POST', '/api/tasks', { title: 'Deep work task' });
+    assert.ok(task.activity.length >= 1);
+    assert.equal(task.timeSpentSeconds, 0);
+
+    const added = await ctx.req('POST', `/api/tasks/${task.id}/comments`, { text: 'Initial notes here' });
+    assert.equal(added.status, 201);
+    assert.equal(added.data.comment.text, 'Initial notes here');
+    assert.equal(added.data.task.comments.length, 1);
+    assert.ok(added.data.task.activity.some((a) => a.type === 'comment'));
+
+    const timed = await ctx.req('PATCH', `/api/tasks/${task.id}`, {
+      timeSpentSeconds: 1500,
+      priority: 'urgent',
+    });
+    assert.equal(timed.status, 200);
+    assert.equal(timed.data.timeSpentSeconds, 1500);
+    assert.ok(timed.data.activity.some((a) => a.type === 'priority'));
+
+    const stats = await ctx.req('GET', '/api/stats');
+    assert.equal(stats.data.totalTimeSpentSeconds, 1500);
+
+    const deleted = await ctx.req('DELETE', `/api/tasks/${task.id}/comments/${added.data.comment.id}`);
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.data.task.comments.length, 0);
+  });
+
+  it('exports tasks as RFC 4180 CSV with proper escaping', async () => {
+    await ctx.req('POST', '/api/tasks', {
+      title: 'Fix "quotes", commas & notes',
+      description: 'Line 1\nLine 2',
+      project: 'Ops',
+      tags: ['alpha', 'beta'],
+      dueDate: '2027-02-01',
+      recurrence: 'weekly',
+    });
+
+    const res = await fetch(`${ctx.baseUrl}/api/export/csv`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /text\/csv/i);
+    assert.match(res.headers.get('content-disposition') || '', /taskflow-export\.csv/i);
+    const csv = await res.text();
+    assert.ok(csv.startsWith('ID,Title,Description,Status,Priority'));
+    assert.ok(csv.includes('"Fix ""quotes"", commas & notes"'));
+    assert.ok(csv.includes('"Line 1\nLine 2"'));
+    assert.ok(csv.includes('alpha; beta'));
+    assert.ok(csv.includes('weekly'));
+  });
 });

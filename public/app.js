@@ -13,6 +13,14 @@ const PRIORITY_LABELS = {
   urgent: 'Urgent',
 };
 
+const RECURRENCE_LABELS = {
+  daily: 'Daily',
+  weekly: 'Weekly',
+  monthly: 'Monthly',
+};
+
+const BASE_TITLE = 'Taskflow — Task Management';
+
 const PROJECT_COLORS = [
   '#4f46e5', '#0ea5e9', '#10b981', '#f59e0b',
   '#ec4899', '#8b5cf6', '#14b8a6', '#f97316',
@@ -33,6 +41,11 @@ const state = {
     q: '',
     sort: localStorage.getItem('taskflow_sort') || 'manual',
   },
+  calendarMonth: (() => {
+    const d = new Date();
+    return { year: d.getFullYear(), month: d.getMonth() };
+  })(),
+  reminderDismissed: false,
   selectedIds: new Set(),
   modal: {
     open: false,
@@ -40,6 +53,19 @@ const state = {
     editingId: null,
     tags: [],
     subtasks: [], // used in create mode; in edit mode synced directly with server
+    comments: [],
+    activity: [],
+    timeSpentSeconds: 0,
+  },
+  timer: {
+    open: false,
+    running: false,
+    mode: 'focus', // focus | break
+    taskId: null,
+    taskTitle: '',
+    remainingSeconds: 25 * 60,
+    elapsedFocusSeconds: 0,
+    intervalId: null,
   },
   dragTaskId: null,
 };
@@ -119,6 +145,79 @@ function formatDateTime(iso) {
   });
 }
 
+function formatDuration(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (s === 0) return '0m';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  if (m > 0) return `${m}m`;
+  return `${sec}s`;
+}
+
+function formatTimerClock(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const mm = String(Math.floor(s / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function playChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(783.99, ctx.currentTime + 0.18);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.55);
+  } catch {
+    // Ignore audio errors if blocked by browser autoplay policy
+  }
+}
+
+function updateNotifyButtonState() {
+  const btn = $('notifyBtn');
+  if (!btn) return;
+  const supported = typeof Notification !== 'undefined';
+  if (!supported) {
+    btn.classList.add('hidden');
+    return;
+  }
+  const enabled = Notification.permission === 'granted' && localStorage.getItem('taskflow_notify') !== 'off';
+  btn.classList.toggle('is-enabled', enabled);
+  btn.title = enabled ? 'Due-date reminders enabled (click to mute)' : 'Enable browser due-date reminders';
+}
+
+function maybeSendBrowserReminder() {
+  if (!state.stats || typeof Notification === 'undefined') return;
+  if (Notification.permission !== 'granted') return;
+  if (localStorage.getItem('taskflow_notify') === 'off') return;
+  if (sessionStorage.getItem('taskflow_reminded')) return;
+  const { overdue, dueToday } = state.stats;
+  if (overdue === 0 && dueToday === 0) return;
+
+  const parts = [];
+  if (overdue > 0) parts.push(`${overdue} overdue`);
+  if (dueToday > 0) parts.push(`${dueToday} due today`);
+  try {
+    new Notification('Taskflow Reminders', {
+      body: `You have ${parts.join(' and ')} task${(overdue + dueToday) === 1 ? '' : 's'}.`,
+    });
+    sessionStorage.setItem('taskflow_reminded', '1');
+  } catch {
+    // Ignore notification restrictions
+  }
+}
+
 // Theme
 function applyTheme() {
   document.documentElement.setAttribute('data-theme', state.theme);
@@ -185,8 +284,37 @@ function buildQueryParams() {
 function renderAll() {
   renderSidebar();
   renderHeader();
+  renderReminderBanner();
   renderBulkBar();
   renderActiveView();
+  updateNotifyButtonState();
+}
+
+function renderReminderBanner() {
+  const banner = $('reminderBanner');
+  if (!banner || !state.stats) return;
+  const { overdue, dueToday } = state.stats;
+  if (state.reminderDismissed || (overdue === 0 && dueToday === 0)) {
+    banner.classList.add('hidden');
+    return;
+  }
+  const parts = [];
+  if (overdue > 0) parts.push(`<strong>${overdue}</strong> overdue`);
+  if (dueToday > 0) parts.push(`<strong>${dueToday}</strong> due today`);
+
+  banner.classList.remove('hidden');
+  banner.classList.toggle('is-overdue', overdue > 0);
+  banner.innerHTML = `
+    <div class="reminder-banner-left">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+      <span>Reminder: You have ${parts.join(' and ')} task${overdue + dueToday === 1 ? '' : 's'}.</span>
+    </div>
+    <div class="reminder-banner-actions">
+      ${overdue > 0 ? '<button type="button" class="btn btn-secondary btn-xs" data-reminder-view="overdue">View overdue</button>' : ''}
+      ${dueToday > 0 ? '<button type="button" class="btn btn-secondary btn-xs" data-reminder-view="today">View today</button>' : ''}
+      <button type="button" class="icon-btn" id="dismissReminderBtn" title="Dismiss" style="width:24px;height:24px;">×</button>
+    </div>
+  `;
 }
 
 function renderSidebar() {
@@ -257,6 +385,7 @@ async function refreshCountsAndData() {
   }
 
   renderAll();
+  maybeSendBrowserReminder();
 }
 
 function renderHeader() {
@@ -322,12 +451,15 @@ function renderBulkBar() {
 function renderActiveView() {
   $('listView').classList.toggle('hidden', state.view !== 'list');
   $('boardView').classList.toggle('hidden', state.view !== 'board');
+  $('calendarView').classList.toggle('hidden', state.view !== 'calendar');
   $('statsView').classList.toggle('hidden', state.view !== 'stats');
 
   if (state.view === 'list') {
     renderListView();
   } else if (state.view === 'board') {
     renderBoardView();
+  } else if (state.view === 'calendar') {
+    renderCalendarView();
   } else {
     renderStatsView();
   }
@@ -418,12 +550,17 @@ function renderListView() {
               ${escapeHtml(task.project)}
             </span>
             ${due ? `<span class="badge badge-due ${due.cls}">${escapeHtml(due.label)}</span>` : ''}
+            ${task.recurrence ? `<span class="badge badge-repeat" title="Repeats ${escapeHtml(task.recurrence)}">↻ ${escapeHtml(RECURRENCE_LABELS[task.recurrence] || task.recurrence)}</span>` : ''}
+            ${task.timeSpentSeconds > 0 ? `<span class="badge badge-time" title="Focus time logged">⏱ ${escapeHtml(formatDuration(task.timeSpentSeconds))}</span>` : ''}
             ${renderSubtaskPill(task)}
             ${tagsHtml}
           </div>
         </div>
 
         <div class="task-actions">
+          <button type="button" class="icon-btn" data-timer-id="${escapeHtml(task.id)}" title="Start focus timer">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          </button>
           <button type="button" class="icon-btn" data-edit-id="${escapeHtml(task.id)}" title="Edit">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>
           </button>
@@ -470,6 +607,8 @@ function renderBoardView() {
             <div class="board-card-footer">
               <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
                 ${due ? `<span class="badge badge-due ${due.cls}">${escapeHtml(due.label)}</span>` : ''}
+                ${task.recurrence ? `<span class="badge badge-repeat">↻ ${escapeHtml(RECURRENCE_LABELS[task.recurrence] || task.recurrence)}</span>` : ''}
+                ${task.timeSpentSeconds > 0 ? `<span class="badge badge-time">⏱ ${escapeHtml(formatDuration(task.timeSpentSeconds))}</span>` : ''}
                 ${renderSubtaskPill(task)}
               </div>
               <div style="display:flex;gap:4px;flex-wrap:wrap;">${tagsHtml}</div>
@@ -559,8 +698,12 @@ function bindBoardDragAndDrop() {
       }));
 
       try {
-        await api.reorder(updates);
+        const res = await api.reorder(updates);
         await refreshCountsAndData();
+        if (res.spawnedTasks?.length) {
+          const next = res.spawnedTasks[0];
+          showToast(`Next occurrence scheduled${next.dueDate ? ` for ${formatShortDate(next.dueDate)}` : ''}`);
+        }
       } catch (err) {
         showToast(err.message || 'Could not reorder tasks', { type: 'error' });
         await refreshCountsAndData();
@@ -582,6 +725,110 @@ function getDragAfterElement(container, y) {
     },
     { offset: Number.NEGATIVE_INFINITY, element: null }
   ).element;
+}
+
+function renderCalendarView() {
+  const container = $('calendarView');
+  const { year, month } = state.calendarMonth;
+  const firstOfMonth = new Date(year, month, 1);
+  const startWeekday = firstOfMonth.getDay(); // 0 = Sun
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const prevMonthDays = new Date(year, month, 0).getDate();
+  const monthLabel = firstOfMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const today = todayIso();
+
+  const tasksByDate = new Map();
+  const unscheduled = [];
+  for (const t of state.tasks) {
+    if (!t.dueDate) {
+      unscheduled.push(t);
+      continue;
+    }
+    if (!tasksByDate.has(t.dueDate)) tasksByDate.set(t.dueDate, []);
+    tasksByDate.get(t.dueDate).push(t);
+  }
+
+  const totalCells = Math.ceil((startWeekday + daysInMonth) / 7) * 7;
+  const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const headerCells = weekdays.map((d) => `<div class="calendar-weekday">${d}</div>`).join('');
+
+  const cellHtml = [];
+  for (let i = 0; i < totalCells; i++) {
+    const dayOffset = i - startWeekday + 1;
+    let cellDate;
+    let isOutside = false;
+    if (dayOffset <= 0) {
+      cellDate = new Date(year, month - 1, prevMonthDays + dayOffset);
+      isOutside = true;
+    } else if (dayOffset > daysInMonth) {
+      cellDate = new Date(year, month + 1, dayOffset - daysInMonth);
+      isOutside = true;
+    } else {
+      cellDate = new Date(year, month, dayOffset);
+    }
+
+    const iso = `${cellDate.getFullYear()}-${String(cellDate.getMonth() + 1).padStart(2, '0')}-${String(cellDate.getDate()).padStart(2, '0')}`;
+    const weekday = cellDate.getDay();
+    const isWeekend = weekday === 0 || weekday === 6;
+    const isToday = iso === today;
+    const dayTasks = tasksByDate.get(iso) || [];
+    const shown = dayTasks.slice(0, 3);
+    const extraCount = dayTasks.length - shown.length;
+
+    const pills = shown.map((t) => `
+      <button
+        type="button"
+        class="calendar-task-pill prio-${escapeHtml(t.priority)} ${t.status === 'done' ? 'is-done' : ''}"
+        data-open-id="${escapeHtml(t.id)}"
+        title="${escapeHtml(t.title)}"
+      >
+        ${t.recurrence ? '↻ ' : ''}<span>${escapeHtml(t.title)}</span>
+      </button>
+    `).join('');
+
+    cellHtml.push(`
+      <div class="calendar-cell ${isOutside ? 'is-outside' : ''} ${isWeekend ? 'is-weekend' : ''} ${isToday ? 'is-today' : ''}">
+        <div class="calendar-cell-top">
+          <span class="calendar-day-num">${cellDate.getDate()}</span>
+          <button type="button" class="calendar-add-btn" data-cal-add-date="${iso}" title="Add task for ${iso}">+</button>
+        </div>
+        ${pills}
+        ${extraCount > 0 ? `<div class="calendar-more">+${extraCount} more</div>` : ''}
+      </div>
+    `);
+  }
+
+  const unscheduledHtml = unscheduled.length
+    ? `
+      <div class="calendar-unscheduled">
+        <h3>No due date (${unscheduled.length})</h3>
+        <div class="calendar-unscheduled-list">
+          ${unscheduled.map((t) => `
+            <button type="button" class="calendar-unscheduled-chip" data-open-id="${escapeHtml(t.id)}">
+              <span class="project-dot" style="width:7px;height:7px;background:${projectColor(t.project)}"></span>
+              <span>${escapeHtml(t.title)}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `
+    : '';
+
+  container.innerHTML = `
+    <div class="calendar-header">
+      <h2 class="calendar-month-title">${escapeHtml(monthLabel)}</h2>
+      <div class="calendar-nav">
+        <button type="button" class="btn btn-secondary btn-xs" data-cal-nav="-1">‹ Prev</button>
+        <button type="button" class="btn btn-secondary btn-xs" data-cal-nav="0">Today</button>
+        <button type="button" class="btn btn-secondary btn-xs" data-cal-nav="1">Next ›</button>
+      </div>
+    </div>
+    <div class="calendar-grid">
+      ${headerCells}
+      ${cellHtml.join('')}
+    </div>
+    ${unscheduledHtml}
+  `;
 }
 
 function renderStatsView() {
@@ -641,6 +888,11 @@ function renderStatsView() {
         <div class="kpi-value" style="color:${s.overdue ? 'var(--danger)' : 'var(--text)'}">${s.overdue}</div>
         <div class="kpi-sub">Needs attention</div>
       </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Focus Time</div>
+        <div class="kpi-value" style="color:var(--info)">${escapeHtml(formatDuration(s.totalTimeSpentSeconds || 0))}</div>
+        <div class="kpi-sub">${s.recurringCount || 0} active recurring</div>
+      </div>
     </div>
 
     <div class="charts-grid">
@@ -673,20 +925,27 @@ function renderStatsView() {
 }
 
 // Modal / Drawer (Create & Edit Task)
-function openCreateModal({ status = 'todo', project = '' } = {}) {
+function openCreateModal({ status = 'todo', project = '', dueDate = '' } = {}) {
   state.modal = {
     open: true,
     mode: 'create',
     editingId: null,
     tags: [],
     subtasks: [],
+    comments: [],
+    activity: [],
+    timeSpentSeconds: 0,
   };
 
   $('taskModalTitle').textContent = 'New Task';
   $('saveTaskBtn').textContent = 'Create Task';
   $('taskModalIdBadge').classList.add('hidden');
+  $('modalTimerBtn').classList.add('hidden');
+  $('startTimerInlineBtn').classList.add('hidden');
   $('duplicateTaskBtn').classList.add('hidden');
   $('deleteTaskBtn').classList.add('hidden');
+  $('commentsSection').classList.add('hidden');
+  $('activitySection').classList.add('hidden');
   $('taskMetaInfo').classList.add('hidden');
   $('titleError').classList.add('hidden');
 
@@ -695,9 +954,12 @@ function openCreateModal({ status = 'todo', project = '' } = {}) {
   $('fieldStatus').value = status;
   $('fieldPriority').value = 'medium';
   $('fieldProject').value = project || state.filters.project || 'General';
-  $('fieldDueDate').value = state.filters.smart === 'today' ? todayIso() : '';
+  $('fieldDueDate').value = dueDate || (state.filters.smart === 'today' ? todayIso() : '');
+  $('fieldRecurrence').value = '';
+  $('fieldTimeSpentLabel').textContent = '0m';
   $('fieldTagInput').value = '';
   $('newSubtaskInput').value = '';
+  $('newCommentInput').value = '';
 
   renderFormTags();
   renderFormSubtasks();
@@ -720,14 +982,21 @@ async function openEditModal(taskId) {
     editingId: task.id,
     tags: [...(task.tags || [])],
     subtasks: (task.subtasks || []).map((s) => ({ ...s })),
+    comments: (task.comments || []).map((c) => ({ ...c })),
+    activity: (task.activity || []).map((a) => ({ ...a })),
+    timeSpentSeconds: task.timeSpentSeconds || 0,
   };
 
   $('taskModalTitle').textContent = 'Edit Task';
   $('saveTaskBtn').textContent = 'Save Changes';
   $('taskModalIdBadge').textContent = `#${task.id.slice(0, 6)}`;
   $('taskModalIdBadge').classList.remove('hidden');
+  $('modalTimerBtn').classList.remove('hidden');
+  $('startTimerInlineBtn').classList.remove('hidden');
   $('duplicateTaskBtn').classList.remove('hidden');
   $('deleteTaskBtn').classList.remove('hidden');
+  $('commentsSection').classList.remove('hidden');
+  $('activitySection').classList.remove('hidden');
   $('titleError').classList.add('hidden');
 
   $('fieldTitle').value = task.title;
@@ -736,8 +1005,11 @@ async function openEditModal(taskId) {
   $('fieldPriority').value = task.priority;
   $('fieldProject').value = task.project || 'General';
   $('fieldDueDate').value = task.dueDate || '';
+  $('fieldRecurrence').value = task.recurrence || '';
+  $('fieldTimeSpentLabel').textContent = formatDuration(task.timeSpentSeconds || 0);
   $('fieldTagInput').value = '';
   $('newSubtaskInput').value = '';
+  $('newCommentInput').value = '';
 
   $('taskMetaInfo').classList.remove('hidden');
   $('taskMetaInfo').innerHTML = `
@@ -747,6 +1019,8 @@ async function openEditModal(taskId) {
 
   renderFormTags();
   renderFormSubtasks();
+  renderFormComments();
+  renderFormActivity();
   showModalOverlay();
 }
 
@@ -800,6 +1074,147 @@ function renderFormSubtasks() {
   `).join('');
 }
 
+function renderFormComments() {
+  const list = state.modal.comments || [];
+  $('formCommentsCount').textContent = list.length ? `${list.length}` : '';
+  if (!list.length) {
+    $('formCommentsList').innerHTML = `<div style="font-size:12px;color:var(--text-muted)">No notes yet.</div>`;
+    return;
+  }
+  $('formCommentsList').innerHTML = list.map((c) => `
+    <div class="comment-item">
+      <div class="comment-text">${escapeHtml(c.text)}</div>
+      <div class="comment-meta">
+        <span>${escapeHtml(formatDateTime(c.createdAt))}</span>
+        <button type="button" class="btn-link-sm" data-remove-comment="${escapeHtml(c.id)}" style="color:var(--danger);padding:0;font-size:11px;">Delete</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function renderFormActivity() {
+  const list = state.modal.activity || [];
+  if (!list.length) {
+    $('formActivityList').innerHTML = `<div style="font-size:12px;color:var(--text-muted)">No activity recorded yet.</div>`;
+    return;
+  }
+  $('formActivityList').innerHTML = list.map((a) => `
+    <div class="activity-item">
+      <span class="activity-dot type-${escapeHtml(a.type)}"></span>
+      <span>${escapeHtml(a.message)}</span>
+      <span class="activity-time">${escapeHtml(formatDateTime(a.createdAt))}</span>
+    </div>
+  `).join('');
+}
+
+async function addCommentFromInput() {
+  const input = $('newCommentInput');
+  const text = input.value.trim();
+  if (!text || !state.modal.editingId) return;
+  try {
+    const res = await api.addComment(state.modal.editingId, text);
+    state.modal.comments = (res.task.comments || []).map((c) => ({ ...c }));
+    state.modal.activity = (res.task.activity || []).map((a) => ({ ...a }));
+    input.value = '';
+    renderFormComments();
+    renderFormActivity();
+    await refreshCountsAndData();
+  } catch (err) {
+    showToast(err.message || 'Could not add note', { type: 'error' });
+  }
+}
+
+// Focus / Pomodoro Timer
+function renderTimerWidget() {
+  const widget = $('timerWidget');
+  const t = state.timer;
+  widget.classList.toggle('hidden', !t.open);
+  if (!t.open) {
+    document.title = BASE_TITLE;
+    return;
+  }
+  const clock = formatTimerClock(t.remainingSeconds);
+  $('timerTaskName').textContent = t.taskTitle || 'Focus session';
+  $('timerDisplay').textContent = clock;
+  $('timerToggleBtn').textContent = t.running ? 'Pause' : 'Resume';
+  document.querySelectorAll('.timer-mode-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.timerMode === t.mode);
+  });
+  document.title = t.running ? `${clock} • Taskflow` : BASE_TITLE;
+}
+
+function stopTimerInterval() {
+  if (state.timer.intervalId) {
+    clearInterval(state.timer.intervalId);
+    state.timer.intervalId = null;
+  }
+  state.timer.running = false;
+}
+
+function startTimerInterval() {
+  stopTimerInterval();
+  state.timer.running = true;
+  state.timer.intervalId = setInterval(async () => {
+    state.timer.remainingSeconds -= 1;
+    if (state.timer.mode === 'focus') {
+      state.timer.elapsedFocusSeconds += 1;
+    }
+    if (state.timer.remainingSeconds <= 0) {
+      stopTimerInterval();
+      state.timer.remainingSeconds = 0;
+      playChime();
+      const finishedMode = state.timer.mode;
+      await persistTimerElapsed();
+      showToast(finishedMode === 'focus' ? 'Focus session complete! Time for a break.' : 'Break finished! Ready to focus?');
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && localStorage.getItem('taskflow_notify') !== 'off') {
+        try {
+          new Notification('Taskflow Timer', {
+            body: finishedMode === 'focus' ? `Finished focus session for "${state.timer.taskTitle}"` : 'Break finished!',
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    renderTimerWidget();
+  }, 1000);
+  renderTimerWidget();
+}
+
+async function persistTimerElapsed() {
+  const { taskId, elapsedFocusSeconds } = state.timer;
+  if (!taskId || elapsedFocusSeconds <= 0) return;
+  const toAdd = elapsedFocusSeconds;
+  state.timer.elapsedFocusSeconds = 0;
+  try {
+    const task = await api.getTask(taskId);
+    const nextTotal = (task.timeSpentSeconds || 0) + toAdd;
+    await api.updateTask(taskId, { timeSpentSeconds: nextTotal });
+    if (state.modal.open && state.modal.editingId === taskId) {
+      state.modal.timeSpentSeconds = nextTotal;
+      $('fieldTimeSpentLabel').textContent = formatDuration(nextTotal);
+    }
+    await refreshCountsAndData();
+  } catch (err) {
+    showToast(err.message || 'Could not save focus time', { type: 'error' });
+  }
+}
+
+async function startFocusTimerForTask(taskId) {
+  const task = state.tasks.find((t) => t.id === taskId) || (state.modal.editingId === taskId ? { id: taskId, title: $('fieldTitle').value.trim() } : null);
+  if (!task) return;
+  if (state.timer.open && state.timer.elapsedFocusSeconds > 0) {
+    await persistTimerElapsed();
+  }
+  state.timer.open = true;
+  state.timer.mode = 'focus';
+  state.timer.taskId = task.id;
+  state.timer.taskTitle = task.title;
+  state.timer.remainingSeconds = 25 * 60;
+  state.timer.elapsedFocusSeconds = 0;
+  startTimerInterval();
+}
+
 async function addSubtaskFromInput() {
   const input = $('newSubtaskInput');
   const title = input.value.trim();
@@ -842,6 +1257,7 @@ async function handleTaskFormSubmit(e) {
     priority: $('fieldPriority').value,
     project: $('fieldProject').value.trim() || 'General',
     dueDate: $('fieldDueDate').value || null,
+    recurrence: $('fieldRecurrence').value || null,
     tags: state.modal.tags,
     subtasks: state.modal.subtasks
       .filter((s) => s.title.trim())
@@ -854,8 +1270,12 @@ async function handleTaskFormSubmit(e) {
 
   try {
     if (state.modal.mode === 'edit' && state.modal.editingId) {
-      await api.updateTask(state.modal.editingId, payload);
-      showToast('Task updated');
+      const updated = await api.updateTask(state.modal.editingId, payload);
+      if (updated.nextTask) {
+        showToast(`Task updated! Next occurrence scheduled${updated.nextTask.dueDate ? ` for ${formatShortDate(updated.nextTask.dueDate)}` : ''}`);
+      } else {
+        showToast('Task updated');
+      }
     } else {
       await api.createTask(payload);
       showToast('Task created');
@@ -874,8 +1294,11 @@ async function toggleTaskStatus(taskId) {
   if (!task) return;
   const nextStatus = task.status === 'done' ? 'todo' : 'done';
   try {
-    await api.updateTask(taskId, { status: nextStatus });
+    const updated = await api.updateTask(taskId, { status: nextStatus });
     await refreshCountsAndData();
+    if (updated.nextTask) {
+      showToast(`Done! Next ${updated.nextTask.recurrence} task due ${formatShortDate(updated.nextTask.dueDate)}`);
+    }
   } catch (err) {
     showToast(err.message || 'Failed to update status', { type: 'error' });
   }
@@ -941,7 +1364,8 @@ async function handleBulkAction(action, extra = {}) {
         },
       });
     } else {
-      showToast(`Updated ${res.affected} task${res.affected === 1 ? '' : 's'}`);
+      const extra = res.spawnedTasks?.length ? ` (${res.spawnedTasks.length} recurring scheduled)` : '';
+      showToast(`Updated ${res.affected} task${res.affected === 1 ? '' : 's'}${extra}`);
     }
   } catch (err) {
     showToast(err.message || 'Bulk action failed', { type: 'error' });
@@ -1009,6 +1433,36 @@ function bindEvents() {
   // Export & Import
   $('exportBtn').addEventListener('click', () => {
     window.location.href = '/api/export';
+  });
+  $('exportCsvBtn').addEventListener('click', () => {
+    window.location.href = '/api/export/csv';
+  });
+  $('notifyBtn').addEventListener('click', async () => {
+    if (typeof Notification === 'undefined') {
+      showToast('Browser notifications are not supported here', { type: 'error' });
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      const currentlyOff = localStorage.getItem('taskflow_notify') === 'off';
+      localStorage.setItem('taskflow_notify', currentlyOff ? 'on' : 'off');
+      updateNotifyButtonState();
+      showToast(currentlyOff ? 'Due-date reminders enabled' : 'Due-date reminders muted');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      showToast('Notifications blocked in browser settings', { type: 'error' });
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm === 'granted') {
+      localStorage.setItem('taskflow_notify', 'on');
+      sessionStorage.removeItem('taskflow_reminded');
+      showToast('Due-date reminders enabled');
+      maybeSendBrowserReminder();
+    } else {
+      showToast('Notification permission not granted');
+    }
+    updateNotifyButtonState();
   });
   $('importBtn').addEventListener('click', () => $('importFileInput').click());
   $('importFileInput').addEventListener('change', async (e) => {
@@ -1113,12 +1567,14 @@ function bindEvents() {
         title,
         priority: $('quickAddPriority').value,
         dueDate: $('quickAddDue').value || (state.filters.smart === 'today' ? todayIso() : null),
+        recurrence: $('quickAddRecurrence').value || null,
         project: state.filters.project || 'General',
         status: state.filters.smart === 'done' ? 'done' : 'todo',
         tags: state.filters.tag ? [state.filters.tag] : [],
       });
       input.value = '';
       $('quickAddDue').value = '';
+      $('quickAddRecurrence').value = '';
       await refreshCountsAndData();
       showToast('Task added');
     } catch (err) {
@@ -1180,6 +1636,13 @@ function bindEvents() {
       return;
     }
 
+    const timerBtn = e.target.closest('[data-timer-id]');
+    if (timerBtn) {
+      e.stopPropagation();
+      startFocusTimerForTask(timerBtn.dataset.timerId);
+      return;
+    }
+
     const editBtn = e.target.closest('[data-edit-id]');
     if (editBtn) {
       e.stopPropagation();
@@ -1203,6 +1666,120 @@ function bindEvents() {
     const card = e.target.closest('[data-open-id]');
     if (card) {
       openEditModal(card.dataset.openId);
+    }
+  });
+
+  // Calendar view delegation
+  $('calendarView').addEventListener('click', (e) => {
+    const navBtn = e.target.closest('[data-cal-nav]');
+    if (navBtn) {
+      const delta = Number(navBtn.dataset.calNav);
+      if (delta === 0) {
+        const now = new Date();
+        state.calendarMonth = { year: now.getFullYear(), month: now.getMonth() };
+      } else {
+        const d = new Date(state.calendarMonth.year, state.calendarMonth.month + delta, 1);
+        state.calendarMonth = { year: d.getFullYear(), month: d.getMonth() };
+      }
+      renderCalendarView();
+      return;
+    }
+    const addDateBtn = e.target.closest('[data-cal-add-date]');
+    if (addDateBtn) {
+      openCreateModal({ dueDate: addDateBtn.dataset.calAddDate });
+      return;
+    }
+    const taskEl = e.target.closest('[data-open-id]');
+    if (taskEl) {
+      openEditModal(taskEl.dataset.openId);
+    }
+  });
+
+  // Reminder banner delegation
+  $('reminderBanner').addEventListener('click', (e) => {
+    if (e.target.closest('#dismissReminderBtn')) {
+      state.reminderDismissed = true;
+      renderReminderBanner();
+      return;
+    }
+    const viewBtn = e.target.closest('[data-reminder-view]');
+    if (viewBtn) {
+      state.filters.smart = viewBtn.dataset.reminderView;
+      state.filters.project = '';
+      state.filters.tag = '';
+      state.filters.status = '';
+      if (state.view === 'stats') state.view = 'list';
+      refreshCountsAndData();
+    }
+  });
+
+  // Focus timer widget controls
+  $('timerToggleBtn').addEventListener('click', () => {
+    if (state.timer.running) {
+      stopTimerInterval();
+      renderTimerWidget();
+    } else {
+      if (state.timer.remainingSeconds <= 0) {
+        state.timer.remainingSeconds = state.timer.mode === 'focus' ? 25 * 60 : 5 * 60;
+      }
+      startTimerInterval();
+    }
+  });
+  $('timerResetBtn').addEventListener('click', () => {
+    stopTimerInterval();
+    state.timer.remainingSeconds = state.timer.mode === 'focus' ? 25 * 60 : 5 * 60;
+    renderTimerWidget();
+  });
+  $('timerSaveStopBtn').addEventListener('click', async () => {
+    stopTimerInterval();
+    await persistTimerElapsed();
+    state.timer.open = false;
+    renderTimerWidget();
+    showToast('Focus time saved');
+  });
+  $('timerCloseBtn').addEventListener('click', async () => {
+    stopTimerInterval();
+    await persistTimerElapsed();
+    state.timer.open = false;
+    renderTimerWidget();
+  });
+  document.querySelectorAll('.timer-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextMode = btn.dataset.timerMode;
+      if (state.timer.elapsedFocusSeconds > 0) {
+        await persistTimerElapsed();
+      }
+      stopTimerInterval();
+      state.timer.mode = nextMode;
+      state.timer.remainingSeconds = nextMode === 'focus' ? 25 * 60 : 5 * 60;
+      renderTimerWidget();
+    });
+  });
+
+  // Modal timer & comments
+  $('modalTimerBtn').addEventListener('click', () => {
+    if (state.modal.editingId) startFocusTimerForTask(state.modal.editingId);
+  });
+  $('startTimerInlineBtn').addEventListener('click', () => {
+    if (state.modal.editingId) startFocusTimerForTask(state.modal.editingId);
+  });
+  $('addCommentBtn').addEventListener('click', addCommentFromInput);
+  $('newCommentInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addCommentFromInput();
+    }
+  });
+  $('formCommentsList').addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('[data-remove-comment]');
+    if (!delBtn || !state.modal.editingId) return;
+    try {
+      const res = await api.deleteComment(state.modal.editingId, delBtn.dataset.removeComment);
+      state.modal.comments = (res.task.comments || []).map((c) => ({ ...c }));
+      renderFormComments();
+      await refreshCountsAndData();
+    } catch (err) {
+      showToast(err.message || 'Could not delete note', { type: 'error' });
     }
   });
 
@@ -1349,6 +1926,8 @@ function bindEvents() {
     } else if (e.key === '2') {
       setView('board');
     } else if (e.key === '3') {
+      setView('calendar');
+    } else if (e.key === '4') {
       setView('stats');
     } else if (e.key === 't' || e.key === 'T') {
       toggleTheme();

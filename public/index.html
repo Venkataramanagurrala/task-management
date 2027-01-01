@@ -88,16 +88,23 @@
       <div class="sidebar-footer">
         <div class="footer-actions">
           <button class="btn-ghost-sm" id="exportBtn" title="Export tasks as JSON">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg>
-            <span>Export</span>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg>
+            <span>JSON</span>
+          </button>
+          <button class="btn-ghost-sm" id="exportCsvBtn" title="Export tasks as CSV spreadsheet">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg>
+            <span>CSV</span>
           </button>
           <button class="btn-ghost-sm" id="importBtn" title="Import tasks from JSON">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/></svg>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/></svg>
             <span>Import</span>
           </button>
           <input type="file" id="importFileInput" accept="application/json,.json" hidden />
         </div>
         <div class="footer-row">
+          <button class="icon-btn" id="notifyBtn" title="Enable due-date reminders">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          </button>
           <button class="icon-btn" id="shortcutsBtn" title="Keyboard shortcuts (?)">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
           </button>
@@ -148,7 +155,11 @@
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="11" rx="1"/><rect x="17" y="4" width="4" height="14" rx="1"/></svg>
               <span>Board</span>
             </button>
-            <button class="seg-btn" data-view="stats" role="tab" aria-selected="false" title="Overview (3)">
+            <button class="seg-btn" data-view="calendar" role="tab" aria-selected="false" title="Calendar view (3)">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+              <span>Calendar</span>
+            </button>
+            <button class="seg-btn" data-view="stats" role="tab" aria-selected="false" title="Overview (4)">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
               <span>Stats</span>
             </button>
@@ -209,6 +220,9 @@
 
       <!-- Content area -->
       <div class="content" id="contentArea">
+        <!-- In-app due-date reminder banner -->
+        <div class="reminder-banner hidden" id="reminderBanner" role="status"></div>
+
         <!-- Quick Add Form (shown in List view) -->
         <form class="quick-add" id="quickAddForm" autocomplete="off">
           <svg class="quick-add-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -226,6 +240,12 @@
             <option value="urgent">Urgent</option>
           </select>
           <input type="date" id="quickAddDue" class="quick-add-date" aria-label="Quick add due date" />
+          <select id="quickAddRecurrence" class="quick-add-select" aria-label="Quick add recurrence">
+            <option value="">No repeat</option>
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+            <option value="monthly">Monthly</option>
+          </select>
           <button type="submit" class="btn btn-primary btn-sm">Add</button>
         </form>
 
@@ -234,6 +254,9 @@
 
         <!-- Kanban board view -->
         <section id="boardView" class="board-view hidden" aria-label="Kanban board"></section>
+
+        <!-- Calendar view -->
+        <section id="calendarView" class="calendar-view hidden" aria-label="Calendar view"></section>
 
         <!-- Stats view -->
         <section id="statsView" class="stats-view hidden" aria-label="Statistics"></section>
@@ -250,6 +273,9 @@
           <span class="badge-muted hidden" id="taskModalIdBadge"></span>
         </div>
         <div class="drawer-header-actions">
+          <button class="icon-btn hidden" id="modalTimerBtn" type="button" title="Start focus timer for this task">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          </button>
           <button class="icon-btn hidden" id="duplicateTaskBtn" type="button" title="Duplicate task">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </button>
@@ -334,6 +360,25 @@
           </div>
         </div>
 
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label for="fieldRecurrence" class="form-label">Repeat</label>
+            <select id="fieldRecurrence" class="select">
+              <option value="">Does not repeat</option>
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+              <option value="monthly">Monthly</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Focus Time Logged</label>
+            <div class="focus-time-box">
+              <span id="fieldTimeSpentLabel">0m</span>
+              <button type="button" class="btn btn-secondary btn-xs hidden" id="startTimerInlineBtn">Start 25m</button>
+            </div>
+          </div>
+        </div>
+
         <div class="form-group">
           <label for="fieldTagInput" class="form-label">Tags</label>
           <div class="tag-editor" id="tagEditor">
@@ -366,6 +411,29 @@
           </div>
         </div>
 
+        <div class="form-group hidden" id="commentsSection">
+          <div class="subtask-header">
+            <label class="form-label">Notes &amp; Comments</label>
+            <span class="subtask-summary" id="formCommentsCount"></span>
+          </div>
+          <div class="comments-list" id="formCommentsList"></div>
+          <div class="subtask-add-row">
+            <input
+              type="text"
+              id="newCommentInput"
+              class="input input-sm"
+              placeholder="Write a note or update…"
+              maxlength="2000"
+            />
+            <button type="button" class="btn btn-secondary btn-sm" id="addCommentBtn">Post</button>
+          </div>
+        </div>
+
+        <div class="form-group hidden" id="activitySection">
+          <label class="form-label">Activity</label>
+          <div class="activity-list" id="formActivityList"></div>
+        </div>
+
         <div class="meta-info hidden" id="taskMetaInfo"></div>
 
         <div class="drawer-footer">
@@ -390,11 +458,32 @@
         <div class="shortcut-row"><span>Focus search</span><kbd class="kbd">/</kbd></div>
         <div class="shortcut-row"><span>List view</span><kbd class="kbd">1</kbd></div>
         <div class="shortcut-row"><span>Kanban board</span><kbd class="kbd">2</kbd></div>
-        <div class="shortcut-row"><span>Stats overview</span><kbd class="kbd">3</kbd></div>
+        <div class="shortcut-row"><span>Calendar view</span><kbd class="kbd">3</kbd></div>
+        <div class="shortcut-row"><span>Stats overview</span><kbd class="kbd">4</kbd></div>
         <div class="shortcut-row"><span>Toggle dark / light theme</span><kbd class="kbd">T</kbd></div>
         <div class="shortcut-row"><span>Show shortcuts</span><kbd class="kbd">?</kbd></div>
         <div class="shortcut-row"><span>Close dialog</span><kbd class="kbd">Esc</kbd></div>
       </div>
+    </div>
+  </div>
+
+  <!-- Floating Focus / Pomodoro Timer Widget -->
+  <div class="timer-widget hidden" id="timerWidget" role="region" aria-label="Focus timer">
+    <div class="timer-widget-top">
+      <div class="timer-mode-group">
+        <button type="button" class="timer-mode-btn active" data-timer-mode="focus">Focus 25m</button>
+        <button type="button" class="timer-mode-btn" data-timer-mode="break">Break 5m</button>
+      </div>
+      <button type="button" class="icon-btn" id="timerCloseBtn" title="Close timer" style="width:26px;height:26px;">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="timer-task-name" id="timerTaskName">Focus session</div>
+    <div class="timer-display" id="timerDisplay">25:00</div>
+    <div class="timer-controls">
+      <button type="button" class="btn btn-primary btn-xs" id="timerToggleBtn">Pause</button>
+      <button type="button" class="btn btn-secondary btn-xs" id="timerResetBtn">Reset</button>
+      <button type="button" class="btn btn-secondary btn-xs" id="timerSaveStopBtn">Save &amp; Stop</button>
     </div>
   </div>
 

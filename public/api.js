@@ -89,6 +89,20 @@ export const api = {
     );
   },
 
+  addComment(taskId, text) {
+    return request(`/api/tasks/${encodeURIComponent(taskId)}/comments`, {
+      method: 'POST',
+      body: { text },
+    });
+  },
+
+  deleteComment(taskId, commentId) {
+    return request(
+      `/api/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
   bulk(payload) {
     return request('/api/tasks/bulk', { method: 'POST', body: payload });
   },
