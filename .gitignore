@@ -1,0 +1,11 @@
+# Runtime data
+data/
+*.tmp.*
+
+# Dependencies
+node_modules/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
